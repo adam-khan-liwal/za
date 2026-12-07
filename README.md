@@ -116,6 +116,9 @@ import (
 type Name struct{ za.TextFieldVarchar100 }
 type Category struct{ za.TextFieldVarchar100 }
 type Qty struct{ za.IntegerField }
+
+// Foreign-key field referencing another model with lazy & eager loading support
+type CustomerID struct{ za.ForeignKeyItemField[*Customer] }
 ```
 
 Because each field is a real Go type, you can share `Category` or `Name` across multiple models, attach custom methods, and get automatic JSON marshaling support.
@@ -245,8 +248,15 @@ err = za.ForEachKeyset(za.NewQuery(conn, &Product{}), 500, func(batch []*Product
 })
 ```
 
-#### Zero-Reflection Eager Loading (via `AfterSelectErr`)
+#### Foreign Keys & Zero-Reflection Eager Loading (`ForeignKeyItemField`)
+Embed `za.ForeignKeyItemField[PT]` for strongly-typed foreign keys that support both lazy loading (`GetRelatedItem`) and batched `IN (...)` eager loading (`za.Preload`):
 ```go
+type CustomerID struct{ za.ForeignKeyItemField[*Customer] }
+
+// Lazy-load the related parent record (cached on the field)
+customer, err := order.Customer.GetRelatedItem(conn)
+
+// Or eager-load parents and child sub-items in batched queries (via AfterSelectErr)
 q := za.NewQuery(conn, &Order{})
 q = za.Preload(q, func(o *Order) za.RelationField { return &o.Customer })
 q = za.PreloadChildren(q, &OrderItem{},
@@ -254,6 +264,7 @@ q = za.PreloadChildren(q, &OrderItem{},
 	func(o *Order, c *OrderItem) { o.Items = append(o.Items, c) },
 )
 orders, err := za.Get(q)
+// Access preloaded parent: orders[0].Customer.GetItem().(*Customer)
 ```
 
 #### Context & Transactions
