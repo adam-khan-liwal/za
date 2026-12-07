@@ -244,7 +244,7 @@ func scanPackage(pkg *packages.Package, zaTypes *zaTypeSet) *PkgGenData {
 
 		if embedsDBItem(st, zaTypes) {
 			needSelect := !hasDirectMethod(named, "SelectFields")
-			needTable := !hasDirectMethod(named, "CustomTableName")
+			needTable := !hasDirectMethod(named, "CustomTableName") && !hasInheritedTableName(named, st, zaTypes)
 			if needSelect || needTable {
 				var fields []string
 				if needSelect {
@@ -354,6 +354,70 @@ func implementsField(t types.Type, iface *types.Interface) bool {
 func hasDirectMethod(named *types.Named, methodName string) bool {
 	for i := 0; i < named.NumMethods(); i++ {
 		if named.Method(i).Name() == methodName {
+			return true
+		}
+	}
+	return false
+}
+
+// hasInheritedTableName reports whether named inherits CustomTableName from an
+// embedded concrete table model (i.e. a non-za embedded struct that either defines
+// CustomTableName or embeds za.Model[T]).
+func hasInheritedTableName(named *types.Named, st *types.Struct, zaTypes *zaTypeSet) bool {
+	if sel := types.NewMethodSet(types.NewPointer(named)).Lookup(nil, "CustomTableName"); sel != nil {
+		if obj := sel.Obj(); obj != nil && obj.Pkg() != nil && obj.Pkg().Path() != zaTypes.pkgPath {
+			return true
+		}
+	}
+	return embedsConcreteTable(st, zaTypes)
+}
+
+func embedsConcreteTable(st *types.Struct, zaTypes *zaTypeSet) bool {
+	for i := 0; i < st.NumFields(); i++ {
+		f := st.Field(i)
+		if !f.Embedded() {
+			continue
+		}
+		ft := f.Type()
+		if ptr, ok := ft.(*types.Pointer); ok {
+			ft = ptr.Elem()
+		}
+		named, ok := ft.(*types.Named)
+		if !ok || named.Obj() == nil || named.Obj().Pkg() == nil {
+			continue
+		}
+		if named.Obj().Pkg().Path() == zaTypes.pkgPath {
+			continue
+		}
+		if hasDirectMethod(named, "CustomTableName") {
+			return true
+		}
+		embStruct, ok := named.Underlying().(*types.Struct)
+		if !ok {
+			continue
+		}
+		if embedsZaModel(embStruct, zaTypes) || embedsConcreteTable(embStruct, zaTypes) {
+			return true
+		}
+	}
+	return false
+}
+
+func embedsZaModel(st *types.Struct, zaTypes *zaTypeSet) bool {
+	for i := 0; i < st.NumFields(); i++ {
+		f := st.Field(i)
+		if !f.Embedded() {
+			continue
+		}
+		ft := f.Type()
+		if ptr, ok := ft.(*types.Pointer); ok {
+			ft = ptr.Elem()
+		}
+		named, ok := ft.(*types.Named)
+		if !ok || named.Obj() == nil || named.Obj().Pkg() == nil {
+			continue
+		}
+		if named.Obj().Pkg().Path() == zaTypes.pkgPath && named.Obj().Name() == "Model" {
 			return true
 		}
 	}

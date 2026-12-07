@@ -489,6 +489,18 @@ func execSelectQuery(sel SelectI, item DBItemI, selFields []Field, allocRow func
 					qb.WriteString(colName)
 					qb.WriteString("), 0)")
 				}
+			} else if _, isAgg := v.(interface{ GetType() AggregateType }); isAgg {
+				if !first {
+					qb.WriteString(", ")
+				}
+				first = false
+				qb.WriteString(QualifiedTableField(sel, table, v))
+			} else if _, isAgg := v.(interface{ Fld_chargy() AggregateType }); isAgg {
+				if !first {
+					qb.WriteString(", ")
+				}
+				first = false
+				qb.WriteString(QualifiedTableField(sel, table, v))
 			} else {
 				if !first {
 					qb.WriteString(", ")

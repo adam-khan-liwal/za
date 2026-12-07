@@ -63,6 +63,12 @@ type Product struct {
 func (*Product) TableJoin() []za.TableJoinI            { return nil }
 func (p *Product) GetName(_ za.DBItemI, _ string) string { return p.Title.Value }
 func (*Product) NewInstance() *Product                 { return &Product{} }
+
+type ProductSummary struct {
+	za.Model[*ProductSummary]
+	Product
+	Total Qty
+}
 `
 	if err := os.WriteFile(filepath.Join(tmpDir, "models.go"), []byte(modelsSrc), 0o644); err != nil {
 		t.Fatal(err)
@@ -93,5 +99,8 @@ func (*Product) NewInstance() *Product                 { return &Product{} }
 		if !strings.Contains(out, want) {
 			t.Fatalf("generated output missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, `func (d *ProductSummary) CustomTableName() string`) {
+		t.Fatalf("unexpected CustomTableName generated for aggregate/query wrapper ProductSummary:\n%s", out)
 	}
 }
