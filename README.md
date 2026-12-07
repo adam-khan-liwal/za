@@ -1,8 +1,6 @@
 # `za` — The Go ORM Where **Fields Are First-Class Typed Structs (No Struct Tags)**
 
 > **In Pashto, *za* (ځه) means "go".**  
-> **In `za`, tables don't own your code — fields do.**  
-> **Every column is a strongly-typed Go struct that carries its own metadata and behavior without Go struct tags.**
 
 Most Go ORMs model a table as a struct of primitive types (`string`, `int64`) decorated with string struct tags (`gorm:"column:..."`, `db:"..."`, `validate:"..."`) to attach column names, SQL types, defaults, and documentation. Because struct tags are just untyped strings, they can't be type-checked by the compiler, can't hold methods, and can't be reused as standalone domain types.
 
