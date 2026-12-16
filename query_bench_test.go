@@ -267,3 +267,89 @@ func BenchmarkZA_NewQuery_ByPK(b *testing.B) {
 		}
 	}
 }
+
+// benchItemReflect mirrors benchItem but relies on za.Model[*benchItemReflect].NewInstance() (reflect).
+type benchItemReflect struct {
+	za.DBItem
+	za.Model[*benchItemReflect]
+
+	Name     benchNameFld
+	Category benchCategoryFld
+	Qty      benchQtyFld
+	Notes    benchNotesFld
+}
+
+func (d *benchItemReflect) CustomTableName() string                { return "bench_item" }
+func (d *benchItemReflect) TableJoin() []za.TableJoinI             { return nil }
+func (d *benchItemReflect) GetName(_ za.DBItemI, _ string) string  { return d.Name.Value }
+func (d *benchItemReflect) SelectFields() []za.Field {
+	return []za.Field{
+		&d.ID,
+		&d.CreatedAt,
+		&d.UpdatedAt,
+		&d.Name,
+		&d.Category,
+		&d.Qty,
+		&d.Notes,
+	}
+}
+
+var sinkBenchItem any
+
+// BenchmarkNewInstance_Direct benchmarks direct struct allocation via a generated NewInstance() method.
+func BenchmarkNewInstance_Direct(b *testing.B) {
+	tmplt := &benchItem{}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		sinkBenchItem = tmplt.NewInstance()
+	}
+}
+
+// BenchmarkNewInstance_Reflect benchmarks reflection-based allocation via za.Model[PT].NewInstance().
+func BenchmarkNewInstance_Reflect(b *testing.B) {
+	tmplt := &benchItemReflect{}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		sinkBenchItem = tmplt.NewInstance()
+	}
+}
+
+// BenchmarkZA_Select1000_DirectNewInstance benchmarks fetching 1000 rows using direct NewInstance().
+func BenchmarkZA_Select1000_DirectNewInstance(b *testing.B) {
+	conn, _ := setupBenchDB(b, 1000)
+	tmplt := &benchItem{}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		sel := za.NewQuery(conn, tmplt)
+		sel.S.Limit = 1000
+		items, err := za.Get(sel)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(items) != 1000 {
+			b.Fatalf("expected 1000 items, got %d", len(items))
+		}
+	}
+}
+
+// BenchmarkZA_Select1000_ReflectNewInstance benchmarks fetching 1000 rows using Model[PT].NewInstance() (reflect).
+func BenchmarkZA_Select1000_ReflectNewInstance(b *testing.B) {
+	conn, _ := setupBenchDB(b, 1000)
+	tmplt := &benchItemReflect{}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		sel := za.NewQuery(conn, tmplt)
+		sel.S.Limit = 1000
+		items, err := za.Get(sel)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(items) != 1000 {
+			b.Fatalf("expected 1000 items, got %d", len(items))
+		}
+	}
+}

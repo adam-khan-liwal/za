@@ -16,8 +16,8 @@ type ForeignKeyField struct {
 
 // ForeignKeyFieldI is the interface implemented by foreign key fields backed by text/ULID strings.
 type ForeignKeyFieldI interface {
-	IsForeignKeyField()
 	TextFieldI
+	IsForeignKeyField()
 }
 
 // Dwl returns the SQL column type for a ULID-string primary key field.

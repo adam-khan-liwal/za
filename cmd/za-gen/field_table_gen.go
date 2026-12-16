@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"go/format"
+	"go/token"
 	"go/types"
 	"os"
 	"path/filepath"
@@ -28,13 +29,14 @@ type FieldMethodGen struct {
 	FieldName string
 }
 
-// TableMethodGen holds metadata for generating SelectFields() and/or CustomTableName() on a table struct.
+// TableMethodGen holds metadata for generating SelectFields(), CustomTableName(), and/or NewInstance() on a table struct.
 type TableMethodGen struct {
 	TypeName        string
 	TableName       string
 	Fields          []string
 	GenSelectFields bool
 	GenCustomTable  bool
+	GenNewInstance  bool
 }
 
 // PkgGenData holds all generated methods for a single Go package.
@@ -67,6 +69,10 @@ import (
 {{end}}
 {{if .GenCustomTable}}func (d *{{.TypeName}}) CustomTableName() string {
 	return "{{.TableName}}"
+}
+{{end}}
+{{if .GenNewInstance}}func (*{{.TypeName}}) NewInstance() *{{.TypeName}} {
+	return &{{.TypeName}}{}
 }
 {{end}}
 {{end}}
@@ -106,6 +112,7 @@ func GenerateFieldsAndTables(opts GenOptions) error {
 		buildFlags = []string{"-tags=" + opts.Tags}
 	}
 
+	fset := token.NewFileSet()
 	cfg := &packages.Config{
 		Mode: packages.NeedName |
 			packages.NeedTypes |
@@ -114,6 +121,7 @@ func GenerateFieldsAndTables(opts GenOptions) error {
 			packages.NeedFiles,
 		Dir:        rootDir,
 		BuildFlags: buildFlags,
+		Fset:       fset,
 	}
 
 	pkgs, err := packages.Load(cfg, "./...")
@@ -141,7 +149,7 @@ func GenerateFieldsAndTables(opts GenOptions) error {
 			continue
 		}
 
-		pkgData := scanPackage(pkg, zaTypes)
+		pkgData := scanPackage(pkg, zaTypes, fset, outFile)
 		if len(pkgData.Fields) == 0 && len(pkgData.Tables) == 0 {
 			continue
 		}
@@ -212,7 +220,7 @@ func extractZaTypes(zaPkg *packages.Package) (*zaTypeSet, error) {
 	}, nil
 }
 
-func scanPackage(pkg *packages.Package, zaTypes *zaTypeSet) *PkgGenData {
+func scanPackage(pkg *packages.Package, zaTypes *zaTypeSet, fset *token.FileSet, outFile string) *PkgGenData {
 	dir := ""
 	if len(pkg.GoFiles) > 0 {
 		dir = filepath.Dir(pkg.GoFiles[0])
@@ -243,9 +251,10 @@ func scanPackage(pkg *packages.Package, zaTypes *zaTypeSet) *PkgGenData {
 		}
 
 		if embedsDBItem(st, zaTypes) {
-			needSelect := !hasDirectMethod(named, "SelectFields")
-			needTable := !hasDirectMethod(named, "CustomTableName") && !hasInheritedTableName(named, st, zaTypes)
-			if needSelect || needTable {
+			needSelect := !hasDirectMethod(named, "SelectFields", fset, outFile)
+			needTable := !hasDirectMethod(named, "CustomTableName", fset, outFile) && !hasInheritedTableName(named, st, zaTypes, fset, outFile)
+			needNewInstance := !hasDirectMethod(named, "NewInstance", fset, outFile)
+			if needSelect || needTable || needNewInstance {
 				var fields []string
 				if needSelect {
 					fields = collectSelectFields(st, zaTypes)
@@ -257,12 +266,13 @@ func scanPackage(pkg *packages.Package, zaTypes *zaTypeSet) *PkgGenData {
 					Fields:          fields,
 					GenSelectFields: needSelect,
 					GenCustomTable:  needTable,
+					GenNewInstance:  needNewInstance,
 				})
 			}
 			continue
 		}
 
-		if embedsZaPrimitiveField(st, zaTypes) && !hasDirectMethod(named, "FieldName") {
+		if embedsZaPrimitiveField(st, zaTypes, fset, outFile) && !hasDirectMethod(named, "FieldName", fset, outFile) {
 			gen.Fields = append(gen.Fields, FieldMethodGen{
 				TypeName:  name,
 				FieldName: strings.ToLower(name),
@@ -273,7 +283,7 @@ func scanPackage(pkg *packages.Package, zaTypes *zaTypeSet) *PkgGenData {
 	return gen
 }
 
-func embedsZaPrimitiveField(st *types.Struct, zaTypes *zaTypeSet) bool {
+func embedsZaPrimitiveField(st *types.Struct, zaTypes *zaTypeSet, fset *token.FileSet, outFile string) bool {
 	for i := 0; i < st.NumFields(); i++ {
 		f := st.Field(i)
 		if !f.Embedded() {
@@ -287,12 +297,13 @@ func embedsZaPrimitiveField(st *types.Struct, zaTypes *zaTypeSet) bool {
 		if !ok || named.Obj() == nil || named.Obj().Pkg() == nil {
 			continue
 		}
-		if named.Obj().Pkg().Path() != zaTypes.pkgPath {
+		if !implementsField(ft, zaTypes.fieldIface) {
 			continue
 		}
-		if implementsField(ft, zaTypes.fieldIface) {
-			return true
+		if named.Obj().Pkg().Path() != zaTypes.pkgPath && hasDirectMethod(named, "FieldName", fset, outFile) {
+			continue
 		}
+		return true
 	}
 	return false
 }
@@ -340,6 +351,9 @@ func collectSelectFields(st *types.Struct, zaTypes *zaTypeSet) []string {
 		}
 		if f.Embedded() {
 			if embStruct, ok := ft.Underlying().(*types.Struct); ok {
+				if isCustomPrimaryFieldProvider(ft, embStruct, zaTypes) {
+					continue
+				}
 				fields = append(fields, collectSelectFields(embStruct, zaTypes)...)
 			}
 		}
@@ -347,13 +361,46 @@ func collectSelectFields(st *types.Struct, zaTypes *zaTypeSet) []string {
 	return fields
 }
 
+// isCustomPrimaryFieldProvider reports whether an embedded non-za struct
+// (such as OtherPrimaryField) provides PrimaryField() without embedding za.DBItem,
+// meaning its field is already covered by t.PrimaryField() in SelectFields().
+func isCustomPrimaryFieldProvider(ft types.Type, embStruct *types.Struct, zaTypes *zaTypeSet) bool {
+	if ptr, ok := ft.(*types.Pointer); ok {
+		ft = ptr.Elem()
+	}
+	named, ok := ft.(*types.Named)
+	if !ok || named.Obj() == nil || named.Obj().Pkg() == nil {
+		return false
+	}
+	if named.Obj().Pkg().Path() == zaTypes.pkgPath {
+		return false
+	}
+	if embedsDBItem(embStruct, zaTypes) {
+		return false
+	}
+	for i := 0; i < named.NumMethods(); i++ {
+		if named.Method(i).Name() == "PrimaryField" {
+			return true
+		}
+	}
+	return false
+}
+
 func implementsField(t types.Type, iface *types.Interface) bool {
 	return types.Implements(t, iface) || types.Implements(types.NewPointer(t), iface)
 }
 
-func hasDirectMethod(named *types.Named, methodName string) bool {
+func isFromGeneratedFile(fset *token.FileSet, obj types.Object, outFile string) bool {
+	if fset == nil || obj == nil || !obj.Pos().IsValid() || outFile == "" {
+		return false
+	}
+	return filepath.Base(fset.Position(obj.Pos()).Filename) == outFile
+}
+
+func hasDirectMethod(named *types.Named, methodName string, fset *token.FileSet, outFile string) bool {
 	for i := 0; i < named.NumMethods(); i++ {
-		if named.Method(i).Name() == methodName {
+		m := named.Method(i)
+		if m.Name() == methodName && !isFromGeneratedFile(fset, m, outFile) {
 			return true
 		}
 	}
@@ -363,16 +410,16 @@ func hasDirectMethod(named *types.Named, methodName string) bool {
 // hasInheritedTableName reports whether named inherits CustomTableName from an
 // embedded concrete table model (i.e. a non-za embedded struct that either defines
 // CustomTableName or embeds za.Model[T]).
-func hasInheritedTableName(named *types.Named, st *types.Struct, zaTypes *zaTypeSet) bool {
+func hasInheritedTableName(named *types.Named, st *types.Struct, zaTypes *zaTypeSet, fset *token.FileSet, outFile string) bool {
 	if sel := types.NewMethodSet(types.NewPointer(named)).Lookup(nil, "CustomTableName"); sel != nil {
-		if obj := sel.Obj(); obj != nil && obj.Pkg() != nil && obj.Pkg().Path() != zaTypes.pkgPath {
+		if obj := sel.Obj(); obj != nil && obj.Pkg() != nil && obj.Pkg().Path() != zaTypes.pkgPath && !isFromGeneratedFile(fset, obj, outFile) {
 			return true
 		}
 	}
-	return embedsConcreteTable(st, zaTypes)
+	return embedsConcreteTable(st, zaTypes, fset, outFile)
 }
 
-func embedsConcreteTable(st *types.Struct, zaTypes *zaTypeSet) bool {
+func embedsConcreteTable(st *types.Struct, zaTypes *zaTypeSet, fset *token.FileSet, outFile string) bool {
 	for i := 0; i < st.NumFields(); i++ {
 		f := st.Field(i)
 		if !f.Embedded() {
@@ -389,14 +436,14 @@ func embedsConcreteTable(st *types.Struct, zaTypes *zaTypeSet) bool {
 		if named.Obj().Pkg().Path() == zaTypes.pkgPath {
 			continue
 		}
-		if hasDirectMethod(named, "CustomTableName") {
+		if hasDirectMethod(named, "CustomTableName", fset, outFile) {
 			return true
 		}
 		embStruct, ok := named.Underlying().(*types.Struct)
 		if !ok {
 			continue
 		}
-		if embedsZaModel(embStruct, zaTypes) || embedsConcreteTable(embStruct, zaTypes) {
+		if embedsZaModel(embStruct, zaTypes) || embedsConcreteTable(embStruct, zaTypes, fset, outFile) {
 			return true
 		}
 	}

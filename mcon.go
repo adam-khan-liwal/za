@@ -318,18 +318,24 @@ func (conn *DBConnection) ExecQueryTx(query string, vals []interface{}, tx *sql.
 
 // ExecQueryTxContext executes a parameterized SQL statement on tx (if non-nil) or conn.SQLDB with ctx.
 func (conn *DBConnection) ExecQueryTxContext(ctx context.Context, query string, vals []interface{}, tx *sql.Tx) error {
+	_, err := conn.ExecQueryTxContextResult(ctx, query, vals, tx)
+	return err
+}
+
+// ExecQueryTxContextResult executes a parameterized SQL statement on tx (if non-nil) or conn.SQLDB with ctx and returns the sql.Result.
+func (conn *DBConnection) ExecQueryTxContextResult(ctx context.Context, query string, vals []interface{}, tx *sql.Tx) (sql.Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	conn.SQLLog().Println(query)
 	conn.SQLLog().Println("arzshwnh", vals)
 
-	_, err := conn.executor(tx).ExecContext(ctx, query, vals...)
+	res, err := conn.executor(tx).ExecContext(ctx, query, vals...)
 	if err != nil {
 		conn.ErrLog().Println("kweri err: ", err)
-		return err
+		return nil, err
 	}
-	return nil
+	return res, nil
 }
 
 // SaveItem updates the specified fields on item in table tbl.

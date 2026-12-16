@@ -527,6 +527,12 @@ func update4Core(ctx context.Context, item DBItemI, fields []Field, tx *sql.Tx, 
 
 // UpdateSelect executes a bulk UPDATE on all rows matching sel's WHERE conditions, setting updateFields.
 func UpdateSelect(sel SelectI, updateFields []Field) error {
+	_, err := UpdateSelectRowsAffected(sel, updateFields)
+	return err
+}
+
+// UpdateSelectRowsAffected executes a bulk UPDATE on all rows matching sel's WHERE conditions and returns the number of affected rows.
+func UpdateSelectRowsAffected(sel SelectI, updateFields []Field) (int64, error) {
 	base := sel.GetSelectBasic()
 	whereSQL, whereVals := buildWhereSQL(sel)
 
@@ -539,13 +545,13 @@ func UpdateSelect(sel SelectI, updateFields []Field) error {
 	)
 
 	values := append(updateVals, whereVals...)
-	err := base.DBConnection.ExecQueryTxContext(base.queryContext(), query, values, base.Tx)
+	res, err := base.DBConnection.ExecQueryTxContextResult(base.queryContext(), query, values, base.Tx)
 	if err != nil {
 		base.DBConnection.ErrLog().Println(err, "sql=", query)
-		return err
+		return 0, err
 	}
 
-	return nil
+	return res.RowsAffected()
 }
 
 // DeleteQuery executes a bulk DELETE on all rows matching sel's WHERE conditions.
